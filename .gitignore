@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtualenvs
+.venv/
+venv/
+env/
+
+# Test / coverage caches
+.pytest_cache/
+pytest-cache-files-*/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# Slides / binary docs (per-project preference)
+*.pptx
+
+# MLflow local store (only relevant if mlflow ever writes outside the container)
+mlruns/
+
+# Logs
+*.log
+logs/
+
+# Env files (keep templates: .env.example tracked)
+.env
+.env.local
+.env.*.local
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# DB artifacts
+*.sqlite
+*.sqlite3
+*.db

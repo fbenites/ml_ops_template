@@ -1,0 +1,61 @@
+%% MLflow + Airflow MLOps reference architecture for the demo app
+%% Render with: mmdc -i architecture.mermaid -o architecture.png  (npm i -g @mermaid-js/mermaid-cli)
+flowchart LR
+    %% ---------- subgraphs --------------------------------------
+    subgraph DATA["Data layer"]
+        SRC[(Data warehouse / CSV)]
+    end
+
+    subgraph ORCH["Orchestration  ·  Airflow"]
+        DAG["DAG: ml_pipeline_income"]
+        T1["validate_data"]
+        T2["train"]
+        T3["evaluate"]
+        T4["promote"]
+        T5["reload_serving"]
+        T6["smoke_test"]
+        DAG --- T1 --> T2 --> T3 --> T4 --> T5 --> T6
+    end
+
+    subgraph TRACK["Tracking  ·  MLflow"]
+        MLF["MLflow tracking server"]
+        REG["Model Registry<br/>income-classifier"]
+        BS[("Postgres<br/>backend store")]
+        AS[("MinIO / S3<br/>artifact store")]
+        MLF --- REG
+        MLF --> BS
+        MLF --> AS
+    end
+
+    subgraph SERVE["Serving + Insight"]
+        API["FastAPI predictor<br/>:8000"]
+        PRED[("Postgres: predictions")]
+        DASH["Streamlit dashboard<br/>:8501"]
+        API --> PRED
+        DASH --> PRED
+        DASH --> MLF
+        DASH --> ORCH
+    end
+
+    %% ---------- inter-subgraph edges ---------------------------
+    SRC --> T1
+    T2 -- log run + model --> MLF
+    T3 -- read champion metric --> REG
+    T4 -- set @champion alias --> REG
+    T5 -- POST /reload --> API
+    T6 -- POST /predict --> API
+    API -- load models:/income-classifier@champion --> REG
+
+    %% ---------- monitoring loop --------------------------------
+    DASH -. drift / KPI dip\ntrigger retrain .-> ORCH
+
+    %% ---------- styling ---------------------------------------
+    classDef data fill:#FEF3C7,stroke:#B45309,color:#1E293B;
+    classDef orch fill:#FFEDD5,stroke:#C2410C,color:#1E293B;
+    classDef track fill:#CCFBF1,stroke:#0F766E,color:#1E293B;
+    classDef serve fill:#DBEAFE,stroke:#1D4ED8,color:#1E293B;
+
+    class SRC data
+    class DAG,T1,T2,T3,T4,T5,T6 orch
+    class MLF,REG,BS,AS track
+    class API,PRED,DASH serve

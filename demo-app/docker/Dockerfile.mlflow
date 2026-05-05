@@ -1,0 +1,19 @@
+# Custom MLflow image with the Postgres driver and S3 client baked in.
+#
+# Why this exists: the official ghcr.io/mlflow/mlflow image only ships
+# mlflow itself, so a Postgres backend or an S3/MinIO artifact store
+# requires `pip install psycopg2-binary boto3` at runtime — wasteful work
+# on every `docker compose up`. Bake it once instead.
+FROM ghcr.io/mlflow/mlflow:v2.14.3
+
+# psycopg2-binary  -> --backend-store-uri postgresql://...
+# boto3            -> --artifacts-destination s3://... (MinIO)
+RUN pip install --no-cache-dir \
+        psycopg2-binary==2.9.9 \
+        boto3==1.34.131
+
+# Keep the gunicorn-on-all-interfaces fix here so a `docker run` of this
+# image without compose still binds correctly.
+ENV GUNICORN_CMD_ARGS="--bind=0.0.0.0:5000"
+
+EXPOSE 5000

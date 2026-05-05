@@ -1,0 +1,171 @@
+# Single-host MLOps stack:
+#   postgres  -> MLflow backend store (and Airflow metadata)
+#   minio     -> S3-compatible artifact store for MLflow
+#   mlflow    -> Tracking server + Model Registry
+#   airflow   -> Scheduler + Webserver (LocalExecutor for the demo)
+#   predictor -> FastAPI loading models:/income-classifier@champion
+#
+# Production: split this into separate stacks / move to k8s. See deck slide
+# "From compose to production".
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: mlflow
+      POSTGRES_PASSWORD: mlflow
+      POSTGRES_DB: mlflow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Init scripts run on first boot of an empty pgdata volume only.
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mlflow"]
+      interval: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio: { condition: service_healthy }
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin;
+        mc mb -p local/mlflow || true;
+      "
+
+  mlflow:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.mlflow
+    image: demo-app/mlflow:2.14.3   # tag the built image so it caches well
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_healthy }
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      GUNICORN_CMD_ARGS: "--bind=0.0.0.0:5000"
+    # No more `pip install` at startup — the Dockerfile baked it in.
+    command: >
+      mlflow server
+        --host 0.0.0.0 --port 5000
+        --backend-store-uri postgresql://mlflow:mlflow@postgres/mlflow
+        --artifacts-destination s3://mlflow
+        --serve-artifacts
+    ports: ["5000:5000"]
+    healthcheck:
+      # Use python (already in the mlflow image) instead of curl, which the
+      # ghcr.io/mlflow/mlflow base image does not ship.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:5000/health').status==200 else 1)"]
+      interval: 10s
+      retries: 12
+      start_period: 20s
+
+  airflow:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.airflow
+    image: demo-app/airflow:2.9.2
+    depends_on:
+      mlflow:   { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://mlflow:mlflow@postgres/airflow
+      AIRFLOW__WEBSERVER__SECRET_KEY: changeme
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "True"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      # Enable basic-auth on the REST API so the Streamlit dashboard's
+      # POST /dagRuns can authenticate as airflow/airflow.
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session"
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      # _PIP_ADDITIONAL_REQUIREMENTS removed — see Dockerfile.airflow.
+    volumes:
+      - ../dags:/opt/airflow/dags
+      - ../src:/opt/airflow/src
+      - ../configs:/opt/airflow/configs
+    ports: ["8080:8080"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      retries: 12
+      start_period: 60s
+    # Run scheduler and webserver in the same container.
+    # `airflow standalone` is avoided because it generates a random admin
+    # password (in /opt/airflow/standalone_admin_password.txt) which would
+    # break the dashboard's REST-API auth.
+    #
+    # Both processes run as background children of bash; `wait -n` keeps
+    # bash alive as PID 1 and exits the container if either child dies
+    # (compose then restarts cleanly). The previous form did
+    # `airflow scheduler &; exec airflow webserver` — after exec, the
+    # scheduler was reparented and its LocalExecutor critical-section
+    # stopped enqueuing task instances (heartbeat alive, scheduling dead).
+    command:
+      - bash
+      - -c
+      - |
+        set -m
+        airflow db migrate
+        airflow users create --username airflow --password airflow --role Admin --email admin@example.com --firstname Air --lastname Flow || true
+        airflow scheduler &
+        airflow webserver --port 8080 -H 0.0.0.0 &
+        wait -n
+        kill $(jobs -p) 2>/dev/null
+        exit 1
+
+  predictor:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.serve
+    depends_on:
+      mlflow:   { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      PREDICTIONS_DSN: postgresql://mlflow:mlflow@postgres/mlflow
+    ports: ["8000:8000"]
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.dashboard
+    depends_on:
+      mlflow:   { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      PREDICTIONS_DSN: postgresql://mlflow:mlflow@postgres/mlflow
+      AIRFLOW_URL: http://airflow:8080
+      AIRFLOW_USER: airflow
+      AIRFLOW_PASS: airflow
+    ports: ["8501:8501"]
+
+volumes:
+  pgdata:
+  miniodata:

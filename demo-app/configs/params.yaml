@@ -1,0 +1,25 @@
+data:
+  url: https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data
+  target: income
+  test_size: 0.2
+  random_state: 42
+
+model:
+  name: income-classifier
+  experiment: income-classification
+  algorithm: gradient_boosting
+  params:
+    n_estimators: 200
+    max_depth: 3
+    learning_rate: 0.1
+    random_state: 42
+
+evaluation:
+  primary_metric: f1
+  min_acceptable: 0.65
+  beat_champion_by: 0.005   # require >= 0.5pp improvement to promote
+
+mlflow:
+  tracking_uri: http://mlflow:5000
+  registry_alias_champion: champion
+  registry_alias_challenger: challenger
